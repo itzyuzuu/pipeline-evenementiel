@@ -28,7 +28,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_OPS | CI & Ops | <nom prénom> |
+| @itzyuzuu | CI & Ops | Cédric Nguyen |
 
 <!--
 Règles :

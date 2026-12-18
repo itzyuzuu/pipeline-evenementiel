@@ -8,23 +8,59 @@
 
 ---
 
-## 1. Rôle API — @…
+## 1. Rôle API — @Maxence-Neveu
 
 **Q1.** Pourquoi `POST /upload` renvoie-t-il `202 Accepted` et pas `200 OK` ? Que doit faire le client ensuite ?
 
-> …
+> `202` veut dire « demande acceptée, traitement pas encore fait ». Quand l'API répond, le fichier
+> est dans S3 et le job `PENDING` dans DynamoDB, mais le comptage sera fait plus tard par le worker,
+> via SQS. Un `200` laisserait croire que le résultat est dans la réponse, qui ne contient que
+> `{"job_id": "<uuid>"}` ; et l'API répond vite même au pic de la date limite, sans attendre le worker.
+> Le client garde le `job_id` et interroge `GET /status/<job_id>` jusqu'à `DONE` ou `FAILED` :
+>
+> ```bash
+> job=$(curl -s -F file=@rapport.txt localhost:8000/upload | jq -r .job_id)
+> while [ "$(curl -s localhost:8000/status/$job | jq -r .status)" = PENDING ]; do sleep 1; done
+> curl -s localhost:8000/status/$job   # DONE : lines, words, bytes, sha256 ; FAILED : error
+> ```
 
 **Q2.** Dans quel ordre l'API écrit-elle dans S3, DynamoDB et SQS ? Que se passerait-il si on envoyait le message SQS **avant** d'écrire `PENDING` ?
 
-> …
+> Dans `upload()` : `put_object` (S3), puis `put_item` de l'item `PENDING` avec `submitted_at` (DynamoDB),
+> puis `send_message` (SQS), et `202` seulement après les trois. SQS en dernier, car un worker en long
+> polling peut recevoir le message dès sa publication. Envoyé avant `PENDING`, il ouvre une course : un
+> worker rapide écrit `DONE` par `update_item` (qui crée l'item s'il manque) et supprime le message,
+> puis le `put_item` de l'API remplace tout l'item. Le job reste `PENDING` pour toujours, ses résultats
+> sont perdus et plus aucun message ne permet de le retraiter.
 
 **Q3.** Comment l'API obtient-elle ses identifiants AWS en compose, puis en Swarm ? Pourquoi garder un « repli » sur les variables d'environnement ?
 
-> …
+> En compose, pas de secrets (ils n'existent qu'en Swarm) : l'ancre `x-aws-env` de `compose.yml` passe
+> `AWS_ACCESS_KEY_ID: test` et `AWS_SECRET_ACCESS_KEY: test`. En Swarm, `swarm-up.sh` crée les secrets
+> (`docker secret create`), `stack.yml` les déclare `external`, ils sont montés dans `/run/secrets/`
+> (uid `10001`, mode `0400`, convenu avec Plateforme dans #12) et `read_secret` lit le fichier en premier :
+>
+> ```python
+> def read_secret(name, env_var):
+>     try:
+>         with open(os.path.join(SECRETS_DIR, name), encoding="utf-8") as f:
+>             return f.read().strip()
+>     except FileNotFoundError:
+>         return os.environ.get(env_var)
+> ```
+>
+> Le repli permet à la même image de tourner en compose, en Swarm, dans les tests pytest et en CI. Il
+> ne joue que si le fichier manque : un secret présent mais illisible pour l'uid 10001 lève
+> `PermissionError` au lieu de retomber en silence sur la variable (mon point sur les droits dans #12).
 
 **Q4.** Comparez `docker history` de votre image avant / après le multi-stage. Qu'est-ce qui a disparu de l'image finale, et pourquoi la taille ne baisse-t-elle pas autant qu'espéré ?
 
-> …
+> `docker history localhost:5000/pipeline-api:1.0.0` : 1282 Mo avant (`python:3.12.16-trixie`, un stage),
+> 181 Mo après (`python:3.12.16-slim-trixie`, `USER 10001`). Ont disparu la base complète (gcc/g++, `-dev`,
+> imagemagick, git, curl : plus de 950 Mo), le cache pip, `requirements.txt` et le stage builder. Mais le gain
+> vient de la base slim, pas du multi-stage : nos dépendances sont des wheels pur Python, le builder n'a rien
+> compilé à laisser (79 Mo avant, 48 Mo de venv après). Restent 134 Mo de base slim et un venv dominé par
+> `botocore/data` (29 Mo de modèles pour tous les services AWS, alors qu'on en utilise 3).
 
 ## 2. Rôle Worker — @…
 

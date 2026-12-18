@@ -65,7 +65,11 @@ sequenceDiagram
 | `front` | api, prometheus, grafana (+ portainer en Swarm) | ce qui est exposé aux utilisateurs |
 | `back` | floci, init, api, worker, prometheus | données et traitements internes |
 
-> 📝 **À compléter par le rôle Plateforme** (PR relue par l'équipe) : pourquoi ce découpage ? Quel risque évite-t-il ?
+Pourquoi ce découpage : `front` ne contient que ce qui doit être joignable par les utilisateurs ou
+les outils de supervision ; Floci (les données) et le worker (le traitement) sont isolés sur `back`.
+Le risque évité : un service exposé compromis (Grafana par exemple) ne peut pas joindre directement
+Floci ni le worker, il n'a aucune route vers eux. Seuls `api` et `prometheus` font le pont, ce qui
+limite la surface d'attaque et rend explicites les flux autorisés entre les deux zones.
 
 ## Stockage
 

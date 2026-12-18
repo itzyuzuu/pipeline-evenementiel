@@ -29,7 +29,8 @@ services:
       # TODO(infra): activer la persistance (FLOCI_STORAGE_MODE, FLOCI_STORAGE_PERSISTENT_PATH)
     ports:
       - "127.0.0.1:4566:4566"          # pratique pour déboguer avec `aws --endpoint-url`
-    # TODO(infra): monter le named volume floci-data et n'attacher Floci qu'au réseau back
+    # TODO(infra): monter le named volume floci-data
+    networks: [back]                   # données : jamais exposées sur front
     # healthcheck : fourni par l'image Floci (GET /_floci/init)
 
   init:
@@ -38,6 +39,7 @@ services:
     environment: *aws-env
     volumes:
       - ./infra/init:/init:ro
+    networks: [back]
     depends_on:
       floci:
         condition: service_healthy
@@ -56,7 +58,7 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    # TODO(infra): l'API parle aux clients (front) ET à Floci (back)
+    networks: [front, back]            # parle aux clients (front) ET à Floci (back)
 
   worker:
     build: ./worker
@@ -67,7 +69,7 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    # TODO(infra): le worker ne doit être joignable QUE depuis le réseau back
+    networks: [back]                   # joignable uniquement depuis back (Floci, Prometheus)
 
   prometheus:
     image: prom/prometheus:v3.16.0
@@ -75,6 +77,7 @@ services:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "9090:9090"
+    networks: [front, back]            # scrape api et worker (back), lu par Grafana (front)
 
   grafana:
     image: grafana/grafana:13.3.2
@@ -89,6 +92,12 @@ services:
     ports:
       - "3000:3000"
     depends_on: [prometheus]
+    networks: [front]
 
-# TODO(infra): déclarer les réseaux front et back, et les named volumes
-#   floci-data, prometheus-data, grafana-data.
+# TODO(infra): déclarer les named volumes floci-data, prometheus-data, grafana-data.
+
+# front : ce qui est exposé aux utilisateurs ; back : données et traitements internes.
+# Seuls api et prometheus font le pont entre les deux (voir docs/ARCHITECTURE.md).
+networks:
+  front:
+  back:

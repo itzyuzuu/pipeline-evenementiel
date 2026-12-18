@@ -44,7 +44,7 @@ sequenceDiagram
     C->>A: POST /upload (fichier)
     A->>S3: put_object(<job_id>/<filename>)
     A->>D: put_item(status=PENDING)
-    A->>Q: send_message({job_id, bucket, key})
+    A->>Q: send_message({job_id, bucket, key, submitted_at})
     A-->>C: 202 {job_id}
     loop long polling (WaitTimeSeconds=10)
         W->>Q: receive_message

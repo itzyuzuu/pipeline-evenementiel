@@ -94,14 +94,23 @@ def upload():
     key = f"{job_id}/{filename}"
     now = datetime.now(UTC).isoformat()
 
-    # TODO(api): en respectant docs/CONTRAT.md, dans CET ORDRE :
-    #   1. déposer `data` dans S3 (put_object) sous la clé `key` ;
-    #   2. écrire l'item {job_id, status: "PENDING", filename, submitted_at} dans DynamoDB ;
-    #   3. publier le message JSON du contrat dans la queue SQS (get_queue_url puis send_message) ;
-    #   4. incrémenter UPLOADS, observer len(data) dans UPLOAD_BYTES ;
-    #   5. répondre 202 {"job_id": ...}.
-    #   Doc boto3 : https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/sqs.html
-    return jsonify(error="à implémenter"), 501
+    # SQS en dernier : le worker peut lire le message dès sa publication, le fichier et
+    # l'item PENDING doivent donc déjà exister.
+    try:
+        aws("s3").put_object(Bucket=BUCKET_NAME, Key=key, Body=data)
+        aws("dynamodb", "resource").Table(TABLE_NAME).put_item(
+            Item={"job_id": job_id, "status": "PENDING", "filename": filename, "submitted_at": now}
+        )
+        sqs = aws("sqs")
+        queue_url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
+        message = {"job_id": job_id, "bucket": BUCKET_NAME, "key": key, "submitted_at": now}
+        sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps(message))
+    except (BotoCoreError, ClientError):
+        return jsonify(error="stockage indisponible"), 503
+
+    UPLOADS.inc()
+    UPLOAD_BYTES.observe(len(data))
+    return jsonify(job_id=job_id), 202
 
 
 @app.get("/status/<job_id>")

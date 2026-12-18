@@ -13,9 +13,9 @@
 /worker/                 @LOGIN_WORKER
 
 # Rôle 3 — Plateforme
-/infra/                  @Clem0974
-/compose.yml             @Clem0974
-/stack.yml               @Clem0974
+/infra/                  @LOGIN_INFRA
+/compose.yml             @LOGIN_INFRA
+/stack.yml               @LOGIN_INFRA
 
 # Rôle 4 — CI & Ops
 /.github/workflows/      @LOGIN_OPS

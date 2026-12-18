@@ -22,7 +22,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @Clem0974 | Plateforme | Serveaux Clément |
+| @LOGIN_INFRA | Plateforme | <nom prénom> |
 
 ### Rôle 4 — CI & Ops
 

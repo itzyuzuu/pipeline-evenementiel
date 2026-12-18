@@ -161,9 +161,16 @@ def main():
     queue_url = get_queue_url(sqs)
     log.info("en écoute sur %s, métriques sur :%d", queue_url, METRICS_PORT)
     while running:
-        # TODO(worker): long polling SQS (receive_message, WaitTimeSeconds=10,
-        #   MaxNumberOfMessages=5) puis handle() pour chaque message reçu.
-        time.sleep(1)
+        try:
+            resp = sqs.receive_message(QueueUrl=queue_url, WaitTimeSeconds=10, MaxNumberOfMessages=5)
+        except Exception:
+            log.exception("receive_message impossible, nouvel essai dans 2 s")
+            time.sleep(2)
+            continue
+        for message in resp.get("Messages", []):
+            if not running:
+                break  # SIGTERM : les messages restants reviendront après le timeout de visibilité
+            handle(message, sqs, queue_url, s3, table)
     log.info("arrêt propre")
 
 

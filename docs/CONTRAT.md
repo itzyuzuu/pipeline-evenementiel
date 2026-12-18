@@ -79,7 +79,9 @@ garde la forme `{"status", "version"}`).
 | Service | Port | Métriques |
 |---|---|---|
 | API | 8000 (`/metrics`) | `uploads_total` (Counter : uploads acceptés en `202`) · `http_requests_total{route,code}` (Counter : `route` = règle Flask, ex. `/status/<job_id>`, ou `unknown` hors route ; `code` = code HTTP en texte) · `upload_bytes` (Histogram : taille des fichiers acceptés, buckets de 100 o à 10 Mo, exposé en `upload_bytes_bucket`, `_sum`, `_count`) |
-| Worker | … | … |
+| Worker | 9100 (`/metrics`) | `jobs_processed_total` (Counter) · `jobs_failed_total` (Counter) · `job_processing_seconds` (Histogram, pour la latence p95 dans Grafana) |
+
+Prometheus lit l'API sur `api:8000/metrics` et le worker sur `worker:9100/metrics` (en Swarm : `tasks.api` et `tasks.worker`, une cible par replica).
 
 ## Configuration commune
 

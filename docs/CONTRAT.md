@@ -45,14 +45,18 @@ le fichier et l'item existent déjà.
 | Attribut | Type | Écrit par | Remarque |
 |---|---|---|---|
 | `job_id` | S | API | clé de partition, UUID v4 (36 caractères) |
-| `status` | S | API (création), Worker | valeurs possibles : `PENDING` (écrit par l'API à la création), `DONE` et `FAILED` (écrits par le Worker, à confirmer par le rôle Worker) |
-| `filename` | S | API | nom nettoyé par `secure_filename` (ex. `rapport été.pdf` devient `rapport_ete.pdf`), `fichier` s'il ne reste rien |
-| `submitted_at` | S | API | ISO 8601 UTC, même valeur que dans le message SQS |
-| `lines` | N | Worker | nombre de lignes du fichier, présent une fois `DONE` ; à confirmer par le rôle Worker |
-| `words` | N | Worker | nombre de mots du fichier, présent une fois `DONE` ; à confirmer par le rôle Worker |
-| `bytes` | N | Worker | taille du fichier en octets, présent une fois `DONE` ; à confirmer par le rôle Worker |
-| `sha256` | S | Worker | empreinte SHA-256 du fichier en hexadécimal, présent une fois `DONE` ; à confirmer par le rôle Worker |
-| … | | | |
+| `status` | S | API (création), Worker | `PENDING` (écrit par l'API à la création), `DONE` ou `FAILED` (écrits par le Worker) |
+| `filename` | S | API, Worker | nom nettoyé par `secure_filename` (ex. `rapport été.pdf` devient `rapport_ete.pdf`), `fichier` s'il ne reste rien ; le Worker le réécrit à l'identique à partir de `key` (tout ce qui suit le premier `/`) |
+| `submitted_at` | S | API | ISO 8601 UTC, même valeur que dans le message SQS ; jamais modifié par le Worker |
+| `lines` | N | Worker | nombre de lignes (`str.splitlines`), présent une fois `DONE` |
+| `words` | N | Worker | nombre de mots (`str.split`), présent une fois `DONE` |
+| `bytes` | N | Worker | taille du fichier en octets, présent une fois `DONE` |
+| `sha256` | S | Worker | empreinte SHA-256 en hexadécimal, calculée sur les octets bruts, présent une fois `DONE` |
+| `processed_at` | S | Worker | ISO 8601 UTC, date de fin de traitement (`DONE` ou `FAILED`) |
+| `error` | S | Worker | présent uniquement si `FAILED`, ex. `fichier introuvable : <key>` |
+
+Le Worker écrit avec `update_item` (et non `put_item`) : il ne modifie que ses attributs, donc
+`submitted_at` écrit par l'API est conservé.
 
 ## API HTTP (port 8000)
 
@@ -70,9 +74,13 @@ garde la forme `{"status", "version"}`).
 
 | Cas | Décision |
 |---|---|
-| Succès | … |
-| Fichier S3 absent | … |
-| Message illisible | … |
+| Succès | item mis à jour en `DONE` avec `lines`, `words`, `bytes`, `sha256`, `filename`, `processed_at` ; `delete_message` ; `jobs_processed_total` +1 |
+| Fichier S3 absent | erreur définitive (`PermanentError`) : item mis à jour en `FAILED` avec `error` (contient « introuvable ») et `processed_at` ; `delete_message` (inutile de réessayer) ; `jobs_failed_total` +1 |
+| Message illisible | JSON invalide ou champ manquant : pas de suppression, `change_message_visibility(VisibilityTimeout=0)` pour un retry immédiat ; `jobs_failed_total` +1 ; après 3 réceptions, SQS l'envoie dans `jobs-dlq` |
+
+Dans tous les cas, le worker ne s'arrête jamais à cause d'un message. Sur `SIGTERM`, il termine
+le message en cours puis s'arrête (moins de 15 s). Long polling : `WaitTimeSeconds=10`,
+`MaxNumberOfMessages=5`.
 
 ## Métriques Prometheus
 

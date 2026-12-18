@@ -15,56 +15,89 @@
 | Région | `us-east-1` |
 | Bucket S3 | `uploads` |
 | Queue SQS | `jobs` |
-| Dead-letter queue | `jobs-dlq`, `maxReceiveCount=` … |
-| Table DynamoDB | `results`, clé de partition … |
-| Clé S3 d'un fichier | … |
+| Dead-letter queue | `jobs-dlq`, `maxReceiveCount=3` (`RedrivePolicy` de la queue `jobs`) |
+| Table DynamoDB | `results`, clé de partition `job_id` (type `S`) |
+| Clé S3 d'un fichier | `<job_id>/<filename>` (ex. `3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b/rapport_stage.pdf`) |
 
 ## Message SQS (JSON, publié par l'API)
 
 ```json
 {
-  "job_id": "…",
-  "…": "…"
+  "job_id": "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b",
+  "bucket": "uploads",
+  "key": "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b/rapport_stage.pdf",
+  "submitted_at": "2026-12-18T14:23:04.088136+00:00"
 }
 ```
+
+| Champ | Type | Remarque |
+|---|---|---|
+| `job_id` | string | UUID v4 (36 caractères), généré par l'API, identique à la clé de l'item DynamoDB |
+| `bucket` | string | valeur de `BUCKET_NAME` (`uploads`) |
+| `key` | string | `<job_id>/<filename>` ; `filename` = tout ce qui suit le premier `/` (il ne contient jamais de `/`) |
+| `submitted_at` | string | date du dépôt, ISO 8601 en UTC au format `datetime.now(UTC).isoformat()` (suffixe `+00:00`, pas `Z`) ; même valeur que dans l'item DynamoDB |
+
+Le message est publié **après** l'écriture S3 et l'item `PENDING` : quand le worker le reçoit,
+le fichier et l'item existent déjà.
 
 ## Item DynamoDB (`results`)
 
 | Attribut | Type | Écrit par | Remarque |
 |---|---|---|---|
-| `job_id` | S | | clé de partition |
-| `status` | S | | valeurs possibles : … |
+| `job_id` | S | API | clé de partition, UUID v4 (36 caractères) |
+| `status` | S | API (création), Worker | valeurs possibles : `PENDING` (écrit par l'API à la création), `DONE` et `FAILED` (écrits par le Worker, à confirmer par le rôle Worker) |
+| `filename` | S | API | nom nettoyé par `secure_filename` (ex. `rapport été.pdf` devient `rapport_ete.pdf`), `fichier` s'il ne reste rien |
+| `submitted_at` | S | API | ISO 8601 UTC, même valeur que dans le message SQS |
+| `lines` | N | Worker | nombre de lignes du fichier, présent une fois `DONE` ; à confirmer par le rôle Worker |
+| `words` | N | Worker | nombre de mots du fichier, présent une fois `DONE` ; à confirmer par le rôle Worker |
+| `bytes` | N | Worker | taille du fichier en octets, présent une fois `DONE` ; à confirmer par le rôle Worker |
+| `sha256` | S | Worker | empreinte SHA-256 du fichier en hexadécimal, présent une fois `DONE` ; à confirmer par le rôle Worker |
 | … | | | |
 
 ## API HTTP (port 8000)
 
 | Route | Requête | Réponses |
 |---|---|---|
-| `POST /upload` | | |
-| `GET /status/<job_id>` | | |
-| `GET /healthz` | | |
-| `GET /metrics` | | |
+| `POST /upload` | `multipart/form-data`, champ `file` avec un nom de fichier ; corps de requête limité à 10 Mo (10 485 760 octets, `MAX_CONTENT_LENGTH`) | `202` `{"job_id": "<uuid>"}` après S3, puis DynamoDB `PENDING`, puis SQS (dans cet ordre) · `400` `{"error": "..."}` si le champ `file` est absent ou sans nom · `413` (page par défaut de Flask) si le corps dépasse 10 Mo · `503` `{"error": "..."}` si le stockage Floci (S3, DynamoDB ou SQS) est indisponible |
+| `GET /status/<job_id>` | aucun corps | `200` l'item DynamoDB complet en JSON (nombres convertis en entiers), au moins `job_id` et `status`, plus `lines`, `words`, `bytes`, `sha256` une fois `DONE` · `404` `{"error": "..."}` si le job est inconnu (identifiant mal formé compris, pas de `400`) · `503` `{"error": "..."}` si le stockage est indisponible |
+| `GET /healthz` | aucun corps | `200` `{"status": "ok", "version": "<APP_VERSION>"}` si Floci répond (`head_bucket` sur le bucket) · `503` `{"status": "error", "version": "<APP_VERSION>"}` sinon |
+| `GET /metrics` | aucun corps | `200` texte au format Prometheus (`CONTENT_TYPE_LATEST`), voir « Métriques Prometheus » |
+
+Toutes les réponses d'erreur de l'API sont en JSON avec une clé `error` (sauf `/healthz`, qui
+garde la forme `{"status", "version"}`).
 
 ## Gestion des erreurs du worker
 
 | Cas | Décision |
 |---|---|
-| Succès | |
-| Fichier S3 absent | |
-| Message illisible | |
+| Succès | … |
+| Fichier S3 absent | … |
+| Message illisible | … |
 
 ## Métriques Prometheus
 
 | Service | Port | Métriques |
 |---|---|---|
-| API | | |
-| Worker | | |
+| API | 8000 (`/metrics`) | `uploads_total` (Counter : uploads acceptés en `202`) · `http_requests_total{route,code}` (Counter : `route` = règle Flask, ex. `/status/<job_id>`, ou `unknown` hors route ; `code` = code HTTP en texte) · `upload_bytes` (Histogram : taille des fichiers acceptés, buckets de 100 o à 10 Mo, exposé en `upload_bytes_bucket`, `_sum`, `_count`) |
+| Worker | … | … |
 
 ## Configuration commune
 
 | Variable | Défaut |
 |---|---|
-| `AWS_ENDPOINT_URL` | |
+| `AWS_ENDPOINT_URL` | aucun dans le code ; `http://floci:4566` dans `compose.yml` et `stack.yml` |
+| `AWS_DEFAULT_REGION` | `us-east-1` |
+| `BUCKET_NAME` | `uploads` |
+| `QUEUE_NAME` | `jobs` |
+| `TABLE_NAME` | `results` |
+| `SECRETS_DIR` | `/run/secrets` |
+| `AWS_ACCESS_KEY_ID` | aucun (repli si le secret `aws_access_key_id` est absent) ; `test` dans `compose.yml` |
+| `AWS_SECRET_ACCESS_KEY` | aucun (repli si le secret `aws_secret_access_key` est absent) ; `test` dans `compose.yml` |
+| `APP_VERSION` (API seulement) | `dev` dans le code ; `1.0.0` dans l'image (`ARG APP_VERSION`, `TAG` dans `compose.yml`) |
 | … | |
 
-**Secrets** : noms des Docker secrets, chemin de lecture, comportement si absents : …
+**Secrets** : Docker secrets `aws_access_key_id` et `aws_secret_access_key`, lus dans
+`/run/secrets/<nom>` (dossier réglable par `SECRETS_DIR`), espaces et fin de ligne retirés.
+Fichier absent : repli sur `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (cas de compose, où les
+secrets n'existent pas). Ni secret ni variable : les appels à Floci échouent, `/healthz` répond
+`503` et `/upload`, `/status` répondent `503`.

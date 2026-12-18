@@ -11,6 +11,7 @@ from decimal import Decimal
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import Flask, Response, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from werkzeug.utils import secure_filename
@@ -64,9 +65,13 @@ def to_json(item):
 
 @app.get("/healthz")
 def healthz():
-    # TODO(api): vérifier que Floci est joignable (ex. head_bucket sur le bucket) ;
-    #   200 {"status": "ok", "version": APP_VERSION} sinon 503 {"status": "error"}.
-    return jsonify(status="à implémenter", version=APP_VERSION), 501
+    # Le bucket n'existe qu'après l'init : un head_bucket réussi prouve que Floci répond
+    # et que l'infrastructure est prête.
+    try:
+        aws("s3").head_bucket(Bucket=BUCKET_NAME)
+    except (BotoCoreError, ClientError):
+        return jsonify(status="error", version=APP_VERSION), 503
+    return jsonify(status="ok", version=APP_VERSION)
 
 
 @app.post("/upload")
@@ -92,9 +97,13 @@ def upload():
 
 @app.get("/status/<job_id>")
 def status(job_id):
-    # TODO(api): lire l'item `job_id` dans DynamoDB (get_item) ;
-    #   404 {"error": ...} s'il n'existe pas, sinon 200 avec l'item (passé dans to_json).
-    return jsonify(error="à implémenter"), 501
+    try:
+        item = aws("dynamodb", "resource").Table(TABLE_NAME).get_item(Key={"job_id": job_id}).get("Item")
+    except (BotoCoreError, ClientError):
+        return jsonify(error="stockage indisponible"), 503
+    if item is None:
+        return jsonify(error="job inconnu"), 404
+    return jsonify(to_json(item))
 
 
 @app.get("/metrics")

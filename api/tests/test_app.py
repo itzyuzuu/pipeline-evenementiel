@@ -8,6 +8,7 @@ import sys
 import boto3
 import pytest
 from moto import mock_aws
+from prometheus_client import REGISTRY
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -72,6 +73,15 @@ def test_upload_writes_s3_dynamodb_and_sqs(client):
     assert msg["bucket"] == "uploads"
     assert msg["key"] == f"{job_id}/hello.txt"
     assert "submitted_at" in msg
+
+
+def test_upload_without_storage_is_503():
+    with mock_aws():  # Floci vide : ni bucket, ni table, ni queue
+        before = REGISTRY.get_sample_value("uploads_total")
+        resp = upload(api.app.test_client())
+    assert resp.status_code == 503
+    assert "error" in resp.get_json()
+    assert REGISTRY.get_sample_value("uploads_total") == before
 
 
 def test_status_pending_then_404(client):

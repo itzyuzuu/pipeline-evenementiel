@@ -44,23 +44,42 @@
 
 > …
 
-## 3. Rôle Plateforme — @…
+## 3. Rôle Plateforme — @Clem0974
 
 **Q1.** Pourquoi le worker n'est-il **pas** sur le réseau `front` ? Quel risque concret cela évite-t-il ?
 
-> …
+> Le worker n'a aucun client : il lit SQS et écrit dans Floci, et seul Prometheus vient lire ses
+> métriques `:9100`, sans authentification. Sur `back` uniquement, un service exposé de `front` qui
+> serait compromis (Grafana par exemple) n'a aucune route vers lui ni vers Floci, qui détient les
+> fichiers et les résultats. Vérifié dans la stack : depuis Grafana, `wget http://floci:4566` échoue,
+> alors que Prometheus (sur les deux réseaux) joint `worker:9100/metrics`. Seuls `api` et `prometheus`
+> font le pont (#35).
 
 **Q2.** Named volume ou bind mount : lequel avez-vous utilisé pour quoi, et pourquoi ?
 
-> …
+> Named volumes pour les **données** : `floci-data` (S3, SQS, DynamoDB, avec `FLOCI_STORAGE_MODE=persistent`),
+> `prometheus-data` et `grafana-data`. Docker les gère, ils survivent à `docker compose down` et ne
+> dépendent pas d'un chemin ni des droits de l'hôte (testé : un job déposé est toujours là après
+> `down` puis `up`, #36). Bind mounts `:ro` pour la **configuration versionnée** (`prometheus.yml`,
+> provisioning Grafana, `infra/init`) : on l'édite dans le dépôt, le conteneur ne peut pas la modifier.
+> En Swarm, ces bind mounts deviennent des `configs`.
 
 **Q3.** Pourquoi `docker stack deploy` a-t-il besoin d'une registry, alors que `docker compose` non ?
 
-> …
+> `docker compose` construit l'image (`build:`) et la lance sur la même machine : l'image est déjà
+> dans le cache local. `docker stack deploy` ignore `build:` : le manager ne fait que planifier des
+> tâches, et chaque nœud qui en reçoit une doit **tirer** l'image par son nom. Il faut donc une source
+> commune, ici `localhost:5000` (`swarm-up.sh` fait `build` puis `push`). C'est aussi ce qui permet
+> le rolling update : `docker service update --image …:1.1.0` fait tirer la nouvelle version.
 
 **Q4.** Les Docker secrets n'existent qu'en mode Swarm. Où se trouve le secret dans le conteneur, et en quoi est-ce mieux qu'une variable d'environnement ?
 
-> …
+> Dans un fichier `/run/secrets/<nom>`, monté en mémoire (tmpfs), uniquement dans les services qui
+> le déclarent, avec `uid: "10001"` et `mode: 0400` (convenu dans #12) :
+> `docker exec $(docker ps -qf name=pipeline_api | head -1) ls -l /run/secrets`. Une variable
+> d'environnement apparaît dans `docker inspect`, dans `/proc/<pid>/environ`, est héritée par les
+> processus enfants et finit souvent dans les logs. Le secret est chiffré dans le Raft du Swarm,
+> jamais écrit sur le disque du nœud, et lisible seulement par l'utilisateur de l'appli.
 
 ## 4. Rôle CI & Ops — @…
 

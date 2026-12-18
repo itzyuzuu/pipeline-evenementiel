@@ -42,6 +42,13 @@ def test_healthz_ok(client):
     assert resp.get_json()["status"] == "ok"
 
 
+def test_healthz_without_bucket_is_503():
+    with mock_aws():  # Floci joignable mais init pas encore passée : aucun bucket
+        resp = api.app.test_client().get("/healthz")
+    assert resp.status_code == 503
+    assert resp.get_json()["status"] == "error"
+
+
 def test_upload_returns_202_and_job_id(client):
     resp = upload(client)
     assert resp.status_code == 202

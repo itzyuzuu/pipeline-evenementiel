@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from prometheus_client import Counter, Histogram, start_http_server
 
 BUCKET_NAME = os.environ.get("BUCKET_NAME", "uploads")
@@ -78,22 +79,66 @@ def compute_stats(data):
 
 def process(body, s3, table):
     """Traite un message SQS. Lève PermanentError si le job ne pourra jamais réussir."""
-    # TODO(worker): décoder le JSON du message (contrat), lire l'objet S3 (bucket, key),
-    #   calculer compute_stats et écrire l'item complet status=DONE (+ filename, processed_at).
-    #   Fichier absent (NoSuchKey) => lever PermanentError. JSON invalide => laisser l'exception
-    #   remonter : le message sera retenté puis partira en DLQ (maxReceiveCount=3).
-    raise NotImplementedError("TODO(worker): process()")
+    msg = json.loads(body)  # JSON invalide : l'exception remonte, retry puis DLQ
+    job_id, bucket, key = msg["job_id"], msg["bucket"], msg["key"]  # champ manquant : idem
+    try:
+        data = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+            raise PermanentError(f"fichier introuvable : {key}") from exc
+        raise
+    stats = compute_stats(data)
+    filename = key.split("/", 1)[1] if "/" in key else key
+    update_job(table, job_id, {"status": "DONE", "filename": filename, **stats, "processed_at": now()})
+    log.info("job %s DONE (%d octets)", job_id, stats["bytes"])
+
+
+def now():
+    """Date courante en ISO 8601 UTC, même format que l'API."""
+    return datetime.now(UTC).isoformat()
+
+
+def update_job(table, job_id, fields):
+    """Met à jour seulement `fields` (update_item) : submitted_at écrit par l'API est conservé.
+
+    Tous les noms passent par ExpressionAttributeNames (status, bytes... sont des mots réservés DynamoDB).
+    """
+    names = {f"#k{i}": k for i, k in enumerate(fields)}
+    values = {f":v{i}": v for i, v in enumerate(fields.values())}
+    table.update_item(
+        Key={"job_id": job_id},
+        UpdateExpression="SET " + ", ".join(f"#k{i} = :v{i}" for i in range(len(fields))),
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues=values,
+    )
 
 
 def handle(message, sqs, queue_url, s3, table):
     """Traite un message et décide de son sort : supprimé, FAILED, ou retenté (→ DLQ)."""
     receipt = message["ReceiptHandle"]
-    # TODO(worker): appeler process() en mesurant sa durée (PROCESSING_SECONDS) puis :
-    #   - succès          => delete_message + JOBS_PROCESSED ;
-    #   - PermanentError  => item status=FAILED avec "error", delete_message, JOBS_FAILED ;
-    #   - autre exception => change_message_visibility(VisibilityTimeout=0) pour un retry
-    #                        immédiat (la redrive policy l'enverra en DLQ), JOBS_FAILED.
-    #   Le worker ne doit JAMAIS planter à cause d'un message.
+    try:
+        with PROCESSING_SECONDS.time():
+            process(message["Body"], s3, table)
+        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+        JOBS_PROCESSED.inc()
+    except PermanentError as exc:
+        # Erreur définitive : FAILED, et on supprime le message (inutile de réessayer)
+        JOBS_FAILED.inc()
+        log.warning("job en échec définitif : %s", exc)
+        try:
+            job_id = json.loads(message["Body"])["job_id"]
+            update_job(table, job_id, {"status": "FAILED", "error": str(exc), "processed_at": now()})
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+        except Exception:
+            log.exception("impossible d'enregistrer l'échec, le message sera retenté")
+    except Exception:
+        # Erreur temporaire ou message illisible : retry immédiat, DLQ après maxReceiveCount
+        JOBS_FAILED.inc()
+        log.exception("message %s en erreur, remis dans la queue", message.get("MessageId"))
+        try:
+            sqs.change_message_visibility(QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0)
+        except Exception:
+            log.exception("change_message_visibility impossible, retry après le timeout de visibilité")
 
 
 def get_queue_url(sqs):

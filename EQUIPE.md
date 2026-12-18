@@ -10,7 +10,7 @@
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_API | API | <nom prénom> |
+| @Maxence-Neveu | API | Maxence Neveu |
 
 ### Rôle 2 — Worker
 

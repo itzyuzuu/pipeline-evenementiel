@@ -26,10 +26,12 @@ services:
     image: floci/floci:2.6.0
     environment:
       FLOCI_HOSTNAME: floci             # sinon les QueueUrl SQS pointent vers localhost
-      # TODO(infra): activer la persistance (FLOCI_STORAGE_MODE, FLOCI_STORAGE_PERSISTENT_PATH)
+      FLOCI_STORAGE_MODE: persistent    # S3/SQS/DynamoDB survivent à un redémarrage
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
     ports:
       - "127.0.0.1:4566:4566"          # pratique pour déboguer avec `aws --endpoint-url`
-    # TODO(infra): monter le named volume floci-data
+    volumes:
+      - floci-data:/app/data
     networks: [back]                   # données : jamais exposées sur front
     # healthcheck : fourni par l'image Floci (GET /_floci/init)
 
@@ -75,6 +77,7 @@ services:
     image: prom/prometheus:v3.16.0
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
     ports:
       - "9090:9090"
     networks: [front, back]            # scrape api et worker (back), lu par Grafana (front)
@@ -87,6 +90,7 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
+      - grafana-data:/var/lib/grafana
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
@@ -94,10 +98,14 @@ services:
     depends_on: [prometheus]
     networks: [front]
 
-# TODO(infra): déclarer les named volumes floci-data, prometheus-data, grafana-data.
-
 # front : ce qui est exposé aux utilisateurs ; back : données et traitements internes.
 # Seuls api et prometheus font le pont entre les deux (voir docs/ARCHITECTURE.md).
 networks:
   front:
   back:
+
+# Named volumes : les données survivent à `docker compose down` (sauf `down -v`)
+volumes:
+  floci-data:
+  prometheus-data:
+  grafana-data:

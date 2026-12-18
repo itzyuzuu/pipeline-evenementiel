@@ -37,6 +37,16 @@
 | `key` | string | `<job_id>/<filename>` ; `filename` = tout ce qui suit le premier `/` (il ne contient jamais de `/`) |
 | `submitted_at` | string | date du dépôt, ISO 8601 en UTC au format `datetime.now(UTC).isoformat()` (suffixe `+00:00`, pas `Z`) ; même valeur que dans l'item DynamoDB |
 
+**Attribut de message SQS** (`MessageAttributes`, hors du corps JSON, qui ne change pas ; bonus Traces) :
+
+| Attribut | DataType | Remarque |
+|---|---|---|
+| `traceparent` | `String` | contexte de trace W3C `00-<trace-id, 32 hex>-<parent-id, 16 hex>-<flags, 2 hex>`, injecté depuis le span `SQS.SendMessage` de l'API ; présent **seulement** si les traces de l'API sont actives (`OTEL_EXPORTER_OTLP_ENDPOINT` défini) |
+
+Le worker le demande explicitement (`MessageAttributeNames=["traceparent"]` dans `receive_message`,
+sinon SQS ne le renvoie pas) et en fait le parent de son span de traitement. Attribut absent ou
+illisible : nouvelle trace, jamais une erreur (le message est traité normalement).
+
 Le message est publié **après** l'écriture S3 et l'item `PENDING` : quand le worker le reçoit,
 le fichier et l'item existent déjà.
 
@@ -104,6 +114,8 @@ Prometheus lit l'API sur `api:8000/metrics` et le worker sur `worker:9100/metric
 | `AWS_ACCESS_KEY_ID` | aucun (repli si le secret `aws_access_key_id` est absent) ; `test` dans `compose.yml` |
 | `AWS_SECRET_ACCESS_KEY` | aucun (repli si le secret `aws_secret_access_key` est absent) ; `test` dans `compose.yml` |
 | `APP_VERSION` (API seulement) | `dev` dans le code ; `1.0.0` dans l'image (`ARG APP_VERSION`, `TAG` dans `compose.yml`) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | aucun : traces désactivées (aucun export, pas d'attribut `traceparent`) ; à fixer par Plateforme dans `compose.yml` avec le service Jaeger (OTLP en HTTP, port 4318) |
+| `OTEL_SERVICE_NAME` | `api` dans le code de l'API, `worker` dans celui du worker (nom affiché par Jaeger) |
 | … | |
 
 **Secrets** : Docker secrets `aws_access_key_id` et `aws_secret_access_key`, lus dans
